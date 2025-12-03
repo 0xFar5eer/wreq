@@ -1,5 +1,5 @@
 use std::{
-    sync::Arc,
+    sync::{Arc, RwLock},
     task::{Context, Poll},
 };
 
@@ -26,6 +26,7 @@ struct Config {
     orig_headers: RequestConfig<RequestOrigHeaderMap>,
     default_headers: RequestConfig<RequestDefaultHeaders>,
     proxies: Arc<Vec<ProxyMatcher>>,
+    proxy_override: Arc<RwLock<Option<Arc<Vec<ProxyMatcher>>>>>,
     proxies_maybe_http_auth: bool,
     proxies_maybe_http_custom_headers: bool,
 }
@@ -51,6 +52,7 @@ impl ConfigServiceLayer {
         headers: HeaderMap,
         orig_headers: OrigHeaderMap,
         proxies: Arc<Vec<ProxyMatcher>>,
+        proxy_override: Arc<RwLock<Option<Arc<Vec<ProxyMatcher>>>>>,
     ) -> Self {
         let org_headers = (!orig_headers.is_empty()).then_some(orig_headers);
         let proxies_maybe_http_auth = proxies.iter().any(ProxyMatcher::maybe_has_http_auth);
@@ -65,6 +67,7 @@ impl ConfigServiceLayer {
                 orig_headers: RequestConfig::new(org_headers),
                 default_headers: RequestConfig::new(Some(true)),
                 proxies,
+                proxy_override,
                 proxies_maybe_http_auth,
                 proxies_maybe_http_custom_headers,
             }),
@@ -138,6 +141,13 @@ where
                 .and_then(RequestOptions::proxy_matcher)
                 .map(|proxy| http_non_tunnel(&uri, proxy))
                 .unwrap_or_else(|| {
+                    // Check for runtime proxy override first
+                    let proxies_to_check = if let Some(override_proxies) = self.config.proxy_override.read().unwrap().as_ref() {
+                        override_proxies.clone()
+                    } else {
+                        self.config.proxies.clone()
+                    };
+
                     // skip if no proxy could possibly have HTTP auth or custom headers
                     if !self.config.proxies_maybe_http_auth
                         && !self.config.proxies_maybe_http_custom_headers
@@ -146,7 +156,7 @@ where
                     }
 
                     // check all proxies for HTTP auth or custom headers
-                    for proxy in self.config.proxies.iter() {
+                    for proxy in proxies_to_check.iter() {
                         let (auth, custom_headers) = http_non_tunnel(&uri, proxy);
                         if auth.is_some() || custom_headers.is_some() {
                             return (auth, custom_headers);

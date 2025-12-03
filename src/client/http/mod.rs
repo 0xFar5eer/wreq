@@ -8,7 +8,7 @@ use std::{
     convert::TryInto,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     num::NonZeroU32,
-    sync::Arc,
+    sync::{Arc, RwLock},
     task::{Context, Poll},
     time::Duration,
 };
@@ -170,6 +170,7 @@ type ClientRef = Either<GenericClientService, BoxedClientService>;
 #[derive(Clone)]
 pub struct Client {
     inner: Arc<ClientRef>,
+    proxy_override: Arc<RwLock<Option<Arc<Vec<ProxyMatcher>>>>>,
 }
 
 /// A [`ClientBuilder`] can be used to create a [`Client`] with custom configuration.
@@ -441,6 +442,24 @@ impl Client {
         let fut = Oneshot::new(self.inner.as_ref().clone(), req);
         Pending::request(uri, fut)
     }
+
+    /// Sets a runtime proxy URL that overrides the client's configured proxies.
+    ///
+    /// # Errors
+    ///
+    /// This method fails if the proxy URL cannot be parsed.
+    pub fn set_proxy(&self, proxy_url: &str) -> crate::Result<()> {
+        let proxy = Proxy::all(proxy_url)?;
+        let matcher = proxy.into_matcher();
+        let proxies = Arc::new(vec![matcher]);
+        *self.proxy_override.write().unwrap() = Some(proxies);
+        Ok(())
+    }
+
+    /// Clears any runtime proxy override, reverting to the client's configured proxies.
+    pub fn clear_proxy(&self) {
+        *self.proxy_override.write().unwrap() = None;
+    }
 }
 
 impl tower::Service<Request> for Client {
@@ -490,6 +509,9 @@ impl ClientBuilder {
         if let Some(err) = config.error {
             return Err(err);
         }
+
+        // Create proxy_override for runtime proxy configuration
+        let proxy_override = Arc::new(RwLock::new(None));
 
         // Prepare proxies
         let proxies = {
@@ -556,7 +578,7 @@ impl ClientBuilder {
             };
 
             // Build connector
-            let connector = Connector::builder(proxies.clone(), resolver)
+            let connector = Connector::builder(proxies.clone(), proxy_override.clone(), resolver)
                 .timeout(config.connect_timeout)
                 .tls_info(config.tls_info)
                 .tls_options(tls_options)
@@ -601,7 +623,8 @@ impl ClientBuilder {
                     config.https_only,
                     config.headers,
                     config.orig_headers,
-                    proxies,
+                    proxies.clone(),
+                    proxy_override.clone(),
                 ))
                 .layer(RetryLayer::new(RetryPolicy::new(config.retry_policy)))
                 .layer({
@@ -639,6 +662,7 @@ impl ClientBuilder {
 
         Ok(Client {
             inner: Arc::new(client),
+            proxy_override,
         })
     }
 

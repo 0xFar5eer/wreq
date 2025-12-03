@@ -3,7 +3,7 @@ use std::path::Path;
 use std::{
     future::Future,
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, RwLock},
     task::{Context, Poll},
     time::Duration,
 };
@@ -47,6 +47,7 @@ type Connecting = Pin<Box<dyn Future<Output = Result<Conn, BoxError>> + Send>>;
 #[derive(Clone)]
 struct Config {
     proxies: Arc<Vec<ProxyMatcher>>,
+    proxy_override: Arc<RwLock<Option<Arc<Vec<ProxyMatcher>>>>>,
     verbose: Verbose,
     tcp_nodelay: bool,
     tls_info: bool,
@@ -205,11 +206,13 @@ impl Connector {
     /// Creates a new [`Connector`] with the provided configuration and optional layers.
     pub(crate) fn builder(
         proxies: Arc<Vec<ProxyMatcher>>,
+        proxy_override: Arc<RwLock<Option<Arc<Vec<ProxyMatcher>>>>>,
         resolver: DynResolver,
     ) -> ConnectorBuilder {
         ConnectorBuilder {
             config: Config {
                 proxies,
+                proxy_override,
                 verbose: Verbose::OFF,
                 tcp_nodelay: false,
                 tls_info: false,
@@ -257,13 +260,19 @@ impl ConnectorService {
 
         // Determine if a proxy should be used for this request.
         let fut = async {
+            // Check for runtime proxy override first
+            let proxies_to_check = if let Some(override_proxies) = self.config.proxy_override.read().unwrap().as_ref() {
+                override_proxies.clone()
+            } else {
+                self.config.proxies.clone()
+            };
+
             let intercepted = req
                 .extra()
                 .proxy_matcher()
                 .and_then(|prox| prox.intercept(req.uri()))
                 .or_else(|| {
-                    self.config
-                        .proxies
+                    proxies_to_check
                         .iter()
                         .find_map(|prox| prox.intercept(req.uri()))
                 });
