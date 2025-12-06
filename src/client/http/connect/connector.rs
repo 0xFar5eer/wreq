@@ -295,6 +295,22 @@ impl ConnectorService {
         }
     }
 
+    /// Helper to create TlsConn with wire_bytes from SSL ex_data if available.
+    fn create_tls_conn<T>(stream: tokio_boring2::SslStream<T>) -> TlsConn<T> 
+    where
+        T: AsyncRead + AsyncWrite + std::marker::Unpin,
+    {
+        let wire_bytes_opt = wire_bytes_index()
+            .ok()
+            .and_then(|idx| stream.ssl().ex_data(idx).cloned());
+        
+        if let Some(wire_bytes) = wire_bytes_opt {
+            TlsConn::with_counters(stream, wire_bytes)
+        } else {
+            TlsConn::new(stream)
+        }
+    }
+
     /// Establishes a direct connection to the target URI without using a proxy.
     async fn connect_direct(self, req: ConnectRequest, is_proxy: bool) -> Result<Conn, BoxError> {
         trace!("connect with maybe proxy: {:?}", is_proxy);
@@ -315,17 +331,7 @@ impl ConnectorService {
                     stream.get_ref().set_nodelay(false)?;
                 }
 
-                // Extract wire_bytes from SSL ex_data (set earlier in Service<ConnectRequest>)
-                let wire_bytes_opt = if let Ok(idx) = wire_bytes_index() {
-                    stream.ssl().ex_data(idx).cloned()
-                } else {
-                    None
-                };
-                let tls_conn = if let Some(wire_bytes) = wire_bytes_opt {
-                    TlsConn::with_counters(stream, wire_bytes)
-                } else {
-                    TlsConn::new(stream)
-                };
+                let tls_conn = Self::create_tls_conn(stream);
 
                 Ok(Conn {
                     inner: self.config.verbose.wrap(tls_conn),
@@ -389,17 +395,7 @@ impl ConnectorService {
                             io.get_ref().set_nodelay(false)?;
                         }
 
-                        // Extract wire_bytes from SSL ex_data
-                        let wire_bytes_opt = if let Ok(idx) = wire_bytes_index() {
-                            io.ssl().ex_data(idx).cloned()
-                        } else {
-                            None
-                        };
-                        let tls_conn = if let Some(wire_bytes) = wire_bytes_opt {
-                            TlsConn::with_counters(io, wire_bytes)
-                        } else {
-                            TlsConn::new(io)
-                        };
+                        let tls_conn = Self::create_tls_conn(io);
 
                         Conn {
                             inner: self.config.verbose.wrap(tls_conn),
@@ -451,17 +447,7 @@ impl ConnectorService {
                         io.get_ref().get_ref().set_nodelay(false)?;
                     }
 
-                    // Extract wire_bytes from SSL ex_data
-                    let wire_bytes_opt = if let Ok(idx) = wire_bytes_index() {
-                        io.ssl().ex_data(idx).cloned()
-                    } else {
-                        None
-                    };
-                    let tls_conn = if let Some(wire_bytes) = wire_bytes_opt {
-                        TlsConn::with_counters(io, wire_bytes)
-                    } else {
-                        TlsConn::new(io)
-                    };
+                    let tls_conn = Self::create_tls_conn(io);
 
                     return Ok(Conn {
                         inner: self.config.verbose.wrap(tls_conn),
@@ -500,7 +486,7 @@ impl ConnectorService {
                     let io = connector.call(established_conn).await?;
 
                     return Ok(Conn {
-                        inner: self.config.verbose.wrap(TlsConn::new(io)),
+                        inner: self.config.verbose.wrap(Self::create_tls_conn(io)),
                         tls_info: self.config.tls_info,
                         is_proxy,
                     });
@@ -514,7 +500,7 @@ impl ConnectorService {
                 // additional wrapping.
                 if let MaybeHttpsStream::Https(stream) = io {
                     return Ok(Conn {
-                        inner: self.config.verbose.wrap(TlsConn::new(stream)),
+                        inner: self.config.verbose.wrap(Self::create_tls_conn(stream)),
                         tls_info: self.config.tls_info,
                         is_proxy,
                     });
