@@ -3,7 +3,7 @@ use tokio::net::TcpStream;
 use tokio::net::UnixStream;
 use tokio_boring2::SslStream;
 
-use crate::tls::{TlsInfo, conn::MaybeHttpsStream};
+use crate::tls::{TlsInfo, conn::{MaybeHttpsStream, WireBytesCounter}};
 
 /// A trait for extracting TLS information from a connection.
 ///
@@ -76,6 +76,67 @@ impl TlsInfoFactory for MaybeHttpsStream<UnixStream> {
 
 #[cfg(unix)]
 impl TlsInfoFactory for SslStream<MaybeHttpsStream<UnixStream>> {
+    fn tls_info(&self) -> Option<TlsInfo> {
+        self.ssl().peer_certificate().map(|c| TlsInfo {
+            peer_certificate: c.to_der().ok(),
+        })
+    }
+}
+
+// ===== impl WireBytesCounter<T> =====
+
+impl<T: TlsInfoFactory> TlsInfoFactory for WireBytesCounter<T> {
+    fn tls_info(&self) -> Option<TlsInfo> {
+        self.get_ref().tls_info()
+    }
+}
+
+impl TlsInfoFactory for SslStream<WireBytesCounter<TcpStream>> {
+    fn tls_info(&self) -> Option<TlsInfo> {
+        self.ssl().peer_certificate().map(|c| TlsInfo {
+            peer_certificate: c.to_der().ok(),
+        })
+    }
+}
+
+impl TlsInfoFactory for MaybeHttpsStream<WireBytesCounter<TcpStream>> {
+    fn tls_info(&self) -> Option<TlsInfo> {
+        match self {
+            MaybeHttpsStream::Https(tls) => tls.tls_info(),
+            MaybeHttpsStream::Http(_) => None,
+        }
+    }
+}
+
+impl TlsInfoFactory for SslStream<WireBytesCounter<MaybeHttpsStream<TcpStream>>> {
+    fn tls_info(&self) -> Option<TlsInfo> {
+        self.ssl().peer_certificate().map(|c| TlsInfo {
+            peer_certificate: c.to_der().ok(),
+        })
+    }
+}
+
+#[cfg(unix)]
+impl TlsInfoFactory for SslStream<WireBytesCounter<UnixStream>> {
+    fn tls_info(&self) -> Option<TlsInfo> {
+        self.ssl().peer_certificate().map(|c| TlsInfo {
+            peer_certificate: c.to_der().ok(),
+        })
+    }
+}
+
+#[cfg(unix)]
+impl TlsInfoFactory for MaybeHttpsStream<WireBytesCounter<UnixStream>> {
+    fn tls_info(&self) -> Option<TlsInfo> {
+        match self {
+            MaybeHttpsStream::Https(tls) => tls.tls_info(),
+            MaybeHttpsStream::Http(_) => None,
+        }
+    }
+}
+
+#[cfg(unix)]
+impl TlsInfoFactory for SslStream<WireBytesCounter<MaybeHttpsStream<UnixStream>>> {
     fn tls_info(&self) -> Option<TlsInfo> {
         self.ssl().peer_certificate().map(|c| TlsInfo {
             peer_certificate: c.to_der().ok(),

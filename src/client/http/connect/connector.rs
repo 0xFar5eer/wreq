@@ -36,7 +36,7 @@ use crate::{
     tls::{
         TlsOptions,
         conn::{
-            EstablishedConn, HttpsConnector, MaybeHttpsStream, TlsConnector, TlsConnectorBuilder,
+            wire_bytes_index, EstablishedConn, HttpsConnector, MaybeHttpsStream, TlsConnector, TlsConnectorBuilder,
         },
     },
 };
@@ -315,8 +315,20 @@ impl ConnectorService {
                     stream.get_ref().set_nodelay(false)?;
                 }
 
+                // Extract wire_bytes from SSL ex_data (set earlier in Service<ConnectRequest>)
+                let wire_bytes_opt = if let Ok(idx) = wire_bytes_index() {
+                    stream.ssl().ex_data(idx).cloned()
+                } else {
+                    None
+                };
+                let tls_conn = if let Some(wire_bytes) = wire_bytes_opt {
+                    TlsConn::with_counters(stream, wire_bytes)
+                } else {
+                    TlsConn::new(stream)
+                };
+
                 Ok(Conn {
-                    inner: self.config.verbose.wrap(TlsConn::new(stream)),
+                    inner: self.config.verbose.wrap(tls_conn),
                     tls_info: self.config.tls_info,
                     is_proxy,
                 })
@@ -377,8 +389,20 @@ impl ConnectorService {
                             io.get_ref().set_nodelay(false)?;
                         }
 
+                        // Extract wire_bytes from SSL ex_data
+                        let wire_bytes_opt = if let Ok(idx) = wire_bytes_index() {
+                            io.ssl().ex_data(idx).cloned()
+                        } else {
+                            None
+                        };
+                        let tls_conn = if let Some(wire_bytes) = wire_bytes_opt {
+                            TlsConn::with_counters(io, wire_bytes)
+                        } else {
+                            TlsConn::new(io)
+                        };
+
                         Conn {
-                            inner: self.config.verbose.wrap(TlsConn::new(io)),
+                            inner: self.config.verbose.wrap(tls_conn),
                             tls_info: self.config.tls_info,
                             is_proxy: true,
                         }
@@ -427,8 +451,20 @@ impl ConnectorService {
                         io.get_ref().get_ref().set_nodelay(false)?;
                     }
 
+                    // Extract wire_bytes from SSL ex_data
+                    let wire_bytes_opt = if let Ok(idx) = wire_bytes_index() {
+                        io.ssl().ex_data(idx).cloned()
+                    } else {
+                        None
+                    };
+                    let tls_conn = if let Some(wire_bytes) = wire_bytes_opt {
+                        TlsConn::with_counters(io, wire_bytes)
+                    } else {
+                        TlsConn::new(io)
+                    };
+
                     return Ok(Conn {
-                        inner: self.config.verbose.wrap(TlsConn::new(io)),
+                        inner: self.config.verbose.wrap(tls_conn),
                         tls_info: self.config.tls_info,
                         is_proxy: false,
                     });

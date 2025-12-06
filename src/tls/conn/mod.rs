@@ -6,13 +6,16 @@ mod cache;
 mod cert_compression;
 mod ext;
 mod service;
+pub use service::WireBytesCounter;
 
 use std::{
     borrow::Cow,
     fmt::{self, Debug},
     io,
     pin::Pin,
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock,
+        atomic::{AtomicU64, Ordering},
+    },
     task::{Context, Poll},
 };
 
@@ -41,8 +44,59 @@ use crate::{
     },
 };
 
+/// TLS layer byte counters for tracking encrypted traffic.
+///
+/// Tracks the raw TLS bytes sent and received (including handshake,
+/// record framing, encrypted application data, etc.).
+#[derive(Debug, Clone, Default)]
+pub struct TlsBytes {
+    sent: Arc<AtomicU64>,
+    recv: Arc<AtomicU64>,
+}
+
+impl TlsBytes {
+    /// Creates a new TlsBytes counter.
+    pub fn new() -> Self {
+        Self {
+            sent: Arc::new(AtomicU64::new(0)),
+            recv: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// Increments the sent byte counter.
+    #[inline]
+    pub(crate) fn add_sent(&self, bytes: u64) {
+        self.sent.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    /// Increments the received byte counter.
+    #[inline]
+    pub(crate) fn add_recv(&self, bytes: u64) {
+        self.recv.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    /// Returns the total bytes sent.
+    #[inline]
+    pub fn sent(&self) -> u64 {
+        self.sent.load(Ordering::Relaxed)
+    }
+
+    /// Returns the total bytes received.
+    #[inline]
+    pub fn recv(&self) -> u64 {
+        self.recv.load(Ordering::Relaxed)
+    }
+}
+
 fn key_index() -> Result<Index<Ssl, SessionKey<Identifier>>, ErrorStack> {
     static IDX: LazyLock<Result<Index<Ssl, SessionKey<Identifier>>, ErrorStack>> =
+        LazyLock::new(Ssl::new_ex_index);
+    IDX.clone()
+}
+
+/// Get the ex_data index for storing TlsBytes in SSL connections
+pub(crate) fn wire_bytes_index() -> Result<Index<Ssl, Arc<TlsBytes>>, ErrorStack> {
+    static IDX: LazyLock<Result<Index<Ssl, Arc<TlsBytes>>, ErrorStack>> =
         LazyLock::new(Ssl::new_ex_index);
     IDX.clone()
 }
@@ -575,6 +629,17 @@ impl<T> MaybeHttpsStream<T> {
     }
 }
 
+// Delegate set_nodelay for MaybeHttpsStream<TcpStream>
+impl MaybeHttpsStream<tokio::net::TcpStream> {
+    /// Sets the TCP_NODELAY option on the underlying TCP stream.
+    pub fn set_nodelay(&self, nodelay: bool) -> io::Result<()> {
+        match self {
+            MaybeHttpsStream::Http(tcp) => tcp.set_nodelay(nodelay),
+            MaybeHttpsStream::Https(ssl) => ssl.get_ref().set_nodelay(nodelay),
+        }
+    }
+}
+
 impl<T> fmt::Debug for MaybeHttpsStream<T> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match *self {
@@ -615,7 +680,7 @@ where
     ) -> Poll<io::Result<()>> {
         match self.as_mut().get_mut() {
             MaybeHttpsStream::Http(inner) => Pin::new(inner).poll_read(cx, buf),
-            MaybeHttpsStream::Https(inner) => Pin::new(inner).poll_read(cx, buf),
+            MaybeHttpsStream::Https(inner) => Pin::new(&mut *inner).poll_read(cx, buf),
         }
     }
 }
@@ -631,7 +696,7 @@ where
     ) -> Poll<io::Result<usize>> {
         match self.as_mut().get_mut() {
             MaybeHttpsStream::Http(inner) => Pin::new(inner).poll_write(ctx, buf),
-            MaybeHttpsStream::Https(inner) => Pin::new(inner).poll_write(ctx, buf),
+            MaybeHttpsStream::Https(inner) => Pin::new(&mut *inner).poll_write(ctx, buf),
         }
     }
 

@@ -16,6 +16,7 @@ use crate::{
     Error, Extension, Upgraded,
     core::{client::connect::HttpInfo, ext::ReasonPhrase},
     ext::RequestUri,
+    tls::conn::TlsBytes,
 };
 
 /// A Response to a submitted `Request`.
@@ -111,6 +112,17 @@ impl Response {
             .extensions()
             .get::<HttpInfo>()
             .map(HttpInfo::remote_addr)
+    }
+
+    /// Get the TLS byte counters for this `Response`.
+    ///
+    /// Returns `None` if the connection was not TLS or if byte tracking was not available.
+    #[inline]
+    pub fn tls_bytes(&self) -> Option<std::sync::Arc<TlsBytes>> {
+        self.res
+            .extensions()
+            .get::<Extension<std::sync::Arc<TlsBytes>>>()
+            .map(|ext| ext.0.clone())
     }
 
     // body methods

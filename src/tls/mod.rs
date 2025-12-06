@@ -4,7 +4,7 @@
 //!
 //! - Various parts of TLS can also be configured or even disabled on the `ClientBuilder`.
 
-pub(crate) mod conn;
+pub mod conn;
 mod keylog;
 mod options;
 mod x509;
@@ -12,6 +12,7 @@ mod x509;
 pub use boring2::ssl::{CertificateCompressionAlgorithm, ExtensionType};
 
 pub use self::{
+    conn::TlsBytes,
     keylog::KeyLog,
     options::{TlsOptions, TlsOptionsBuilder},
     x509::{CertStore, CertStoreBuilder, Certificate, Identity},
